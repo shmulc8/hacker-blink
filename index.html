@@ -123,7 +123,8 @@
             overflow-wrap: anywhere;
         }
         
-        .comment.pending { min-height: 4.5em; }
+        .comment.fade-in { animation: fade-in 0.2s ease-out; }
+        @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
         .comment a { color: inherit; }
         .comment code { font-size: 12px; }
         
@@ -498,9 +499,15 @@
             html += `<div class="meta">${esc(domain)} · ${s.score || 0} points by ${esc(s.by || 'unknown')} · ${age}`;
             html += ` · <a href="https://news.ycombinator.com/item?id=${s.id}" target="_blank" rel="noopener">${s.descendants || 0} comments</a></div>`;
             
-            if (s.text) html += `<div class="text">${s.text}</div>`;
             
             $('story').innerHTML = html;
+            if (s.text) {
+                // Ask HN / Show HN text is HTML too: same sanitizer as comments
+                const text = document.createElement('div');
+                text.className = 'text';
+                text.append(sanitizeComment(s.text));
+                $('story').append(text);
+            }
             
             // Top comment: story renders first, comment fills in (cached + prefetched)
             if (expectsComment(s)) {
@@ -511,12 +518,18 @@
                 el.onclick = e => {
                     if (!e.target.closest('a')) window.open(`https://news.ycombinator.com/item?id=${s.id}`, '_blank', 'noopener');
                 };
-                $('story').querySelector('.meta').after(el);
+                const meta = $('story').querySelector('.meta');
                 if (commentDone.has(s.id)) {
+                    meta.after(el);
                     renderComment(el, commentDone.get(s.id));
                 } else {
-                    el.classList.add('pending');
-                    getComment(s).then(c => { if (el.isConnected) renderComment(el, c); });
+                    // Not cached yet: insert only once it arrives, fading in (no reserved space)
+                    getComment(s).then(c => {
+                        if (!c || !meta.isConnected) return;
+                        meta.after(el);
+                        el.classList.add('fade-in');
+                        renderComment(el, c);
+                    });
                 }
             }
             for (let i = pos + 1; i <= pos + 2 && i < stories.length; i++) {
@@ -554,9 +567,15 @@
             return p;
         }
         
+        // On a feed or day switch the story is already dimmed, so wait briefly for #1's comment
+        // and show both together instead of shifting the page when it arrives
+        function primeComment(s, ms = 400) {
+            if (!s || !expectsComment(s)) return Promise.resolve();
+            return Promise.race([getComment(s), new Promise(r => setTimeout(r, ms))]);
+        }
+        
         function renderComment(el, c) {
             if (!c) { el.remove(); return; }
-            el.classList.remove('pending');
             el.textContent = '';
             el.append('\u201c', sanitizeComment(c.text), '\u201d \u2014 ' + c.by);
         }
@@ -603,7 +622,6 @@
             walk(doc.body, out);
             return out;
         }
-        window.__sanitizeComment = sanitizeComment; // used by tests
         
         function change() {
             if (pos < stories.length - 1) {
@@ -836,6 +854,7 @@
             story.classList.add('loading');
             try {
                 await loadStories();
+                await primeComment(stories[0]);
                 story.classList.remove('loading');
                 if (stories.length > 0) {
                     // Same swap feedback as a blink
@@ -871,6 +890,7 @@
                 pos = 0;
                 history = [];
                 await loadStories();
+                await primeComment(stories[0]);
                 if (stories.length > 0) show();
             } else {
                 // Clearing date returns to live
@@ -880,6 +900,7 @@
                 pos = 0;
                 history = [];
                 await loadStories();
+                await primeComment(stories[0]);
                 show();
             }
         };
@@ -915,7 +936,7 @@
             markFeed(null);
             pos = 0;
             history = [];
-            loadStories().then(show);
+            loadStories().then(() => primeComment(stories[0])).then(show);
         }
         
         function getAge(timestamp) {
