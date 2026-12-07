@@ -10,7 +10,10 @@
     <meta property="og:title" content="Hacker Blink">
     <meta property="og:description" content="Read Hacker News by blinking. Camera-based eye tracking that runs entirely in your browser.">
     <meta property="og:image" content="https://shmulc8.github.io/hacker-blink/og.png">
+    
     <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="Hacker Blink">
+    <meta name="twitter:description" content="Read Hacker News by blinking. Camera-based eye tracking that runs entirely in your browser.">
     <meta name="twitter:image" content="https://shmulc8.github.io/hacker-blink/og.png">
     
     <link rel="icon" type="image/svg+xml" href="./favicon.svg">
@@ -20,7 +23,7 @@
             font-family: Georgia, serif;
             max-width: 600px;
             margin: 40px auto;
-            padding: 0 16px;
+            padding: 0 max(16px, env(safe-area-inset-right)) max(40px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
             color: #111;
         }
         
@@ -71,10 +74,15 @@
         
         .story-title a {
             text-decoration: none;
+            transition: opacity 0.1s;
         }
         
         .story-title a:hover {
             text-decoration: underline;
+        }
+        
+        #story {
+            transition: opacity 0.1s;
         }
         
         .meta {
@@ -112,17 +120,31 @@
         
         #secrets input[type="date"] {
             font: inherit;
-            padding: 2px 4px;
+            padding: 4px 6px;
             margin: 0 4px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
         }
         
         #secrets a {
             color: #666;
             margin: 0 8px;
+            padding: 4px 0;
+            display: inline-block;
+            min-height: 24px;
         }
         
         summary {
             cursor: pointer;
+            padding: 4px 0;
+        }
+        
+        @media (prefers-color-scheme: dark) {
+            #secrets input[type="date"] {
+                background: #2a2a2a;
+                border-color: #444;
+                color: #e6e6e6;
+            }
         }
         
         #foot {
@@ -141,16 +163,33 @@
             left: -9999px;
         }
         
-        #debug {
+        #cam, #debug {
             position: fixed;
+            left: -9999px;
+        }
+        
+        #debug.show {
+            left: auto;
             top: 8px;
             right: 8px;
             font: 12px monospace;
             color: #666;
-            display: none;
+            background: rgba(255,255,255,0.9);
+            padding: 8px;
+            border-radius: 4px;
+            z-index: 1000;
         }
         
-        #debug.show { display: block; }
+        #debug video {
+            width: 160px;
+            border-radius: 4px;
+            margin-top: 4px;
+            transform: scaleX(-1);
+        }
+        
+        @media (prefers-color-scheme: dark) {
+            #debug.show { background: rgba(0,0,0,0.9); color: #0f0; }
+        }
         
         @media (prefers-color-scheme: dark) {
             body { background: #1a1a1a; color: #e6e6e6; }
@@ -163,7 +202,7 @@
 <body>
     <div id="intro">
         <h1>hacker blink</h1>
-        <p>this page changes every time you blink. it needs your camera to see that - everything runs in your browser, the video never leaves your machine.</p>
+        <p>this page changes every time you blink. it needs your camera to see that — everything runs in your browser, the video never leaves your machine.</p>
         <button id="ok">ok</button>
     </div>
     
@@ -172,12 +211,10 @@
         <div id="count">blinks: <span id="blinks">0</span> · blink to change (or press space)</div>
         <details id="secrets">
             <summary>secrets</summary>
-            <p>wink your left eye to go back.</p>
-            <p>press space to blink without blinking. press d to see what the camera sees.</p>
-            <p>tap rank or press home to jump back to #1.</p>
-            <p>feeds: <a href="#" data-feed="top">top</a> · <a href="#" data-feed="new">new</a> · <a href="#" data-feed="best">best</a></p>
-            <p>browse: <input type="date" id="datepicker"> or press [ and ] for previous/next day. 'today' returns to live.</p>
-            <p>this is one hand-written html file. the video never leaves your browser. <a href="view-source:https://shmulc8.github.io/hacker-blink/">view source</a>.</p>
+            <p>wink either eye to go back. press space to blink without blinking. tap rank to jump to #1.</p>
+            <p>feeds: <a href="#" data-feed="top">top</a> · <a href="#" data-feed="new">new</a> · <a href="#" data-feed="best">best</a> · <a href="#" id="today">today</a></p>
+            <p>browse: <input type="date" id="datepicker"> or [ ] keys for previous/next day.</p>
+            <p>this is one hand-written html file. the video never leaves your browser. <a href="https://github.com/shmulc8/hacker-blink" target="_blank" rel="noopener">view source</a>.</p>
         </details>
     </div>
     
@@ -186,7 +223,10 @@
     </div>
     
     <video id="cam" autoplay playsinline></video>
-    <div id="debug"></div>
+    <div id="debug">
+        <div id="debug-text"></div>
+        <video id="cam-preview" autoplay playsinline muted></video>
+    </div>
     
     <script type="module">
         import { FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
@@ -216,55 +256,68 @@
         
         const BLINK_CLOSE = 0.35;
         const BLINK_OPEN = 0.25;
-        const WINK_STRONG = 0.6;
-        const WINK_WEAK = 0.25;
+        const WINK_STRONG = 0.5; // Relaxed from 0.6
+        const WINK_WEAK = 0.3;   // Relaxed from 0.25
         const WINK_HOLD = 4;
         const REFRACTORY = 400;
         
         // --- Stories ---
         
         async function loadStories() {
-            if (currentDate) {
-                const date = new Date(currentDate + 'T00:00:00Z');
-                const start = Math.floor(date.getTime() / 1000);
-                const end = start + 86400;
-                const url = `https://hn.algolia.com/api/v1/search_by_date?tags=front_page&numericFilters=created_at_i>${start},created_at_i<${end}&hitsPerPage=50`;
-                const r = await fetch(url);
-                const data = await r.json();
-                const hits = data.hits.sort((a, b) => b.points - a.points);
-                
-                stories = [];
-                ranks.clear();
-                for (let i = 0; i < hits.length; i++) {
-                    const h = hits[i];
-                    const story = {
-                        id: h.objectID,
-                        title: h.title,
-                        url: h.url,
-                        by: h.author,
-                        time: h.created_at_i,
-                        score: h.points,
-                        descendants: h.num_comments,
-                        text: h.story_text
-                    };
-                    stories.push(story);
-                    ranks.set(story.id, i + 1);
-                }
-            } else {
-                const r = await fetch(`https://hacker-news.firebaseio.com/v0/${currentFeed}stories.json`);
-                const ids = await r.json();
-                const batch = ids.slice(0, 30);
-                
-                stories = [];
-                ranks.clear();
-                for (let i = 0; i < batch.length; i++) {
-                    const sr = await fetch(`https://hacker-news.firebaseio.com/v0/item/${batch[i]}.json`);
-                    const story = await sr.json();
-                    if (story) {
+            try {
+                if (currentDate) {
+                    const date = new Date(currentDate + 'T00:00:00Z');
+                    const start = Math.floor(date.getTime() / 1000);
+                    const end = start + 86400;
+                    const url = `https://hn.algolia.com/api/v1/search?tags=story&numericFilters=created_at_i>${start},created_at_i<${end},points>50&hitsPerPage=30`;
+                    const r = await fetch(url);
+                    const data = await r.json();
+                    
+                    if (!data.hits || data.hits.length === 0) {
+                        $('story').innerHTML = `<p>No stories found for ${currentDate}. Try a different date.</p>`;
+                        stories = [];
+                        ranks.clear();
+                        return;
+                    }
+                    
+                    const hits = data.hits.sort((a, b) => b.points - a.points);
+                    
+                    stories = [];
+                    ranks.clear();
+                    for (let i = 0; i < hits.length; i++) {
+                        const h = hits[i];
+                        const story = {
+                            id: h.objectID,
+                            title: h.title,
+                            url: h.url,
+                            by: h.author,
+                            time: h.created_at_i,
+                            score: h.points,
+                            descendants: h.num_comments,
+                            text: h.story_text
+                        };
                         stories.push(story);
                         ranks.set(story.id, i + 1);
                     }
+                } else {
+                    const r = await fetch(`https://hacker-news.firebaseio.com/v0/${currentFeed}stories.json`);
+                    const ids = await r.json();
+                    const batch = ids.slice(0, 30);
+                    
+                    stories = [];
+                    ranks.clear();
+                    for (let i = 0; i < batch.length; i++) {
+                        const sr = await fetch(`https://hacker-news.firebaseio.com/v0/item/${batch[i]}.json`);
+                        const story = await sr.json();
+                        if (story) {
+                            stories.push(story);
+                            ranks.set(story.id, i + 1);
+                        }
+                    }
                 }
+            } catch (error) {
+                console.error('Error loading stories:', error);
+                $('story').innerHTML = '<p>Failed to load stories. Please try again.</p>';
             }
         }
         
@@ -274,10 +327,22 @@
             const rank = ranks.get(s.id) || pos + 1;
             const domain = s.url ? new URL(s.url).hostname.replace('www.', '') : 'news.ycombinator.com';
             const age = getAge(s.time);
-            const link = s.url || `https://news.ycombinator.com/item?id=${s.id}`;
+            
+            // Validate URL
+            let link = `https://news.ycombinator.com/item?id=${s.id}`;
+            if (s.url) {
+                try {
+                    const urlObj = new URL(s.url);
+                    if (urlObj.protocol === 'http:' || urlObj.protocol === 'https:') {
+                        link = s.url;
+                    }
+                } catch (e) {
+                    // Invalid URL, use HN link
+                }
+            }
             
             let html = `<div class="rank" onclick="jumpTo(1)">#${rank}</div>`;
-            html += `<h1 class="story-title"><a href="${link}" target="_blank" rel="noopener">${esc(s.title)}</a></h1>`;
+            html += `<h1 class="story-title"><a href="${esc(link)}" target="_blank" rel="noopener">${esc(s.title)}</a></h1>`;
             html += `<div class="meta">${esc(domain)} · ${s.score || 0} points by ${esc(s.by || 'unknown')} · ${age}`;
             html += ` · <a href="https://news.ycombinator.com/item?id=${s.id}" target="_blank" rel="noopener">${s.descendants || 0} comments</a></div>`;
             
@@ -292,6 +357,12 @@
                 pos++;
                 blinks++;
                 $('blinks').textContent = blinks;
+                
+                // Subtle blink feedback
+                const story = $('story');
+                story.style.opacity = '0.3';
+                setTimeout(() => { story.style.opacity = '1'; }, 100);
+                
                 show();
             }
         }
@@ -356,9 +427,12 @@
                         }
                     }
                     
-                    // Wink detection (only when open)
+                    // Wink detection (only when open) - either eye works
                     if (!eyesClosed) {
-                        if (left > WINK_STRONG && right < WINK_WEAK) {
+                        const leftWink = (left > WINK_STRONG && right < WINK_WEAK);
+                        const rightWink = (right > WINK_STRONG && left < WINK_WEAK);
+                        
+                        if (leftWink || rightWink) {
                             winkFrames++;
                             if (winkFrames === WINK_HOLD && now - lastAction > REFRACTORY) {
                                 lastAction = now;
@@ -369,14 +443,12 @@
                         }
                     }
                     
-                    if (!$('debug').classList.contains('show')) {
-                        // Hidden
-                    } else {
-                        $('debug').textContent = `L ${left.toFixed(2)} R ${right.toFixed(2)} ${eyesClosed ? 'CLOSED' : winkFrames >= WINK_HOLD ? 'WINK' : 'open'}`;
+                    if ($('debug').classList.contains('show')) {
+                        $('debug-text').textContent = `L ${left.toFixed(2)} R ${right.toFixed(2)} ${eyesClosed ? 'CLOSED' : winkFrames >= WINK_HOLD ? 'WINK' : 'open'}`;
                     }
                 } else {
                     if ($('debug').classList.contains('show')) {
-                        $('debug').textContent = 'no face';
+                        $('debug-text').textContent = 'no face';
                     }
                 }
             }
@@ -391,6 +463,11 @@
                 const cam = $('cam');
                 cam.srcObject = stream;
                 await cam.play();
+                
+                // Share stream with debug preview
+                const preview = $('cam-preview');
+                preview.srcObject = stream;
+                
                 landmarker = await landmarkerReady;
                 requestAnimationFrame(watch);
             } catch (e) {
@@ -403,8 +480,16 @@
         $('ok').onclick = async () => {
             $('intro').classList.add('hidden');
             $('page').classList.add('show');
-            await loadStories();
-            show();
+            try {
+                await loadStories();
+                if (stories.length > 0) {
+                    show();
+                } else {
+                    $('story').innerHTML = '<p>Failed to load stories. Please refresh and try again.</p>';
+                }
+            } catch (e) {
+                $('story').innerHTML = '<p>Failed to load stories. Please refresh and try again.</p>';
+            }
             startCamera();
         };
         
@@ -448,10 +533,31 @@
             };
         });
         
+        // Today link
+        $('today').onclick = async (e) => {
+            e.preventDefault();
+            currentFeed = 'top';
+            currentDate = null;
+            $('datepicker').value = '';
+            pos = 0;
+            history = [];
+            await loadStories();
+            show();
+        };
+        
+        
         // Date picker
         $('datepicker').onchange = async (e) => {
             if (e.target.value) {
                 currentDate = e.target.value;
+                pos = 0;
+                history = [];
+                await loadStories();
+                if (stories.length > 0) show();
+            } else {
+                // Clearing date returns to live
+                currentFeed = 'top';
+                currentDate = null;
                 pos = 0;
                 history = [];
                 await loadStories();
