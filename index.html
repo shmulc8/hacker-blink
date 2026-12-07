@@ -134,6 +134,27 @@
             min-height: 24px;
         }
         
+        #secrets a[data-feed], #secrets #today {
+            margin: 0 2px;
+            padding: 8px 6px;
+            min-height: 32px;
+            box-sizing: border-box;
+            touch-action: manipulation;
+        }
+        
+        #secrets a.active {
+            color: #111;
+            font-weight: 600;
+            text-decoration: underline;
+        }
+        
+        #story { transition: opacity 0.15s; }
+        #story.loading { opacity: 0.35; }
+        
+        @media (prefers-color-scheme: dark) {
+            #secrets a.active { color: #e6e6e6; }
+        }
+        
         summary {
             cursor: pointer;
             padding: 4px 0;
@@ -222,6 +243,7 @@
             #foot a { color: #ff6600; }
         }
     </style>
+    <script data-goatcounter="https://hackerblink.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>
 </head>
 <body>
     <div id="intro">
@@ -236,9 +258,9 @@
         <details id="secrets">
             <summary>secrets</summary>
             <p>wink either eye to go back. press space to blink without blinking. tap rank to jump to #1.</p>
-            <p>feeds: <a href="#" data-feed="top">top</a> · <a href="#" data-feed="new">new</a> · <a href="#" data-feed="best">best</a> · <a href="#" id="today">today</a></p>
+            <p>feeds: <a href="#" data-feed="top" class="active" aria-current="true">top</a> · <a href="#" data-feed="new">new</a> · <a href="#" data-feed="best">best</a> · <a href="#" id="today">today</a></p>
             <p>browse: <input type="date" id="datepicker"> or [ ] keys for previous/next day.</p>
-            <p>this is one hand-written html file. the video never leaves your browser. <a href="https://github.com/shmulc8/hacker-blink" target="_blank" rel="noopener">view source</a>.</p>
+            <p>this is one hand-written html file. the video never leaves your browser. anonymous visit counts via goatcounter (no cookies). <a href="https://github.com/shmulc8/hacker-blink" target="_blank" rel="noopener">view source</a>.</p>
         </details>
     </div>
     
@@ -287,6 +309,39 @@
         
         // --- Stories ---
         
+        // --- Analytics: anonymous goatcounter events, never camera data ---
+        
+        const sent = new Set();
+        function track(path, once, retried) {
+            if (once && sent.has(path)) return;
+            try {
+                if (window.goatcounter && typeof window.goatcounter.count === 'function') {
+                    window.goatcounter.count({ path, title: path, event: true });
+                    if (once) sent.add(path);
+                } else if (!retried) {
+                    setTimeout(() => track(path, once, true), 3000); // script may still be loading
+                }
+            } catch (e) {}
+        }
+        
+        function sendBlinks() {
+            if (blinks < 1 || sent.has('blinks')) return;
+            const bucket = blinks < 10 ? 'blinks-1-9' : blinks < 50 ? 'blinks-10-49' : 'blinks-50+';
+            track(bucket, true);
+            if (sent.has(bucket)) sent.add('blinks');
+        }
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'hidden') sendBlinks();
+        });
+        window.addEventListener('pagehide', sendBlinks);
+        
+        document.addEventListener('click', e => {
+            if (e.target.closest('.story-title a')) track('story-click');
+        });
+        document.addEventListener('auxclick', e => {
+            if (e.button === 1 && e.target.closest('.story-title a')) track('story-click');
+        });
+        
         async function loadStories() {
             try {
                 if (currentDate) {
@@ -296,6 +351,7 @@
                     const url = `https://hn.algolia.com/api/v1/search?tags=story&numericFilters=created_at_i>${start},created_at_i<${end},points>50&hitsPerPage=30`;
                     const r = await fetch(url);
                     const data = await r.json();
+                    track('past-day');
                     
                     if (!data.hits || data.hits.length === 0) {
                         $('story').innerHTML = `<p>No stories found for ${currentDate}. Try a different date.</p>`;
@@ -328,11 +384,15 @@
                     const ids = await r.json();
                     const batch = ids.slice(0, 30);
                     
+                    // Fetch the 30 items in parallel; Promise.all keeps rank order
+                    const items = await Promise.all(batch.map(id =>
+                        fetch(`https://hacker-news.firebaseio.com/v0/item/${id}.json`).then(r => r.json()).catch(() => null)
+                    ));
+                    
                     stories = [];
                     ranks.clear();
-                    for (let i = 0; i < batch.length; i++) {
-                        const sr = await fetch(`https://hacker-news.firebaseio.com/v0/item/${batch[i]}.json`);
-                        const story = await sr.json();
+                    for (let i = 0; i < items.length; i++) {
+                        const story = items[i];
                         if (story) {
                             stories.push(story);
                             ranks.set(story.id, i + 1);
@@ -488,6 +548,7 @@
                 cam.srcObject = stream;
                 await cam.play();
                 cam.classList.add('live');
+                track('camera-on', true);
                 document.body.classList.add('cam-on');
                 
                 // Share stream with debug preview
@@ -547,34 +608,66 @@
         });
         
         // Feed links
-        document.querySelectorAll('a[data-feed]').forEach(a => {
-            a.onclick = async (e) => {
-                e.preventDefault();
-                currentFeed = a.dataset.feed;
-                currentDate = null;
-                pos = 0;
-                history = [];
-                await loadStories();
-                show();
-            };
-        });
+        // Feed links: mark active at once, dim while loading, ignore repeat taps
+        let feedBusy = false;
         
-        // Today link
-        $('today').onclick = async (e) => {
-            e.preventDefault();
-            currentFeed = 'top';
+        function markFeed(name) {
+            document.querySelectorAll('a[data-feed]').forEach(x => {
+                const on = x.dataset.feed === name;
+                x.classList.toggle('active', on);
+                if (on) x.setAttribute('aria-current', 'true');
+                else x.removeAttribute('aria-current');
+            });
+        }
+        
+        async function pickFeed(name, label) {
+            if (feedBusy) return;
+            feedBusy = true;
+            markFeed(name);
+            track('feed-' + label);
+            currentFeed = name;
             currentDate = null;
             $('datepicker').value = '';
             pos = 0;
             history = [];
-            await loadStories();
-            show();
+            // Instant feedback: close the panel, go to top, dim the story
+            $('secrets').open = false;
+            window.scrollTo(0, 0);
+            const story = $('story');
+            story.classList.add('loading');
+            try {
+                await loadStories();
+                story.classList.remove('loading');
+                if (stories.length > 0) {
+                    // Same swap feedback as a blink
+                    story.style.opacity = '0.3';
+                    show();
+                    setTimeout(() => { story.style.opacity = '1'; }, 100);
+                }
+            } finally {
+                story.classList.remove('loading');
+                feedBusy = false;
+            }
+        }
+        
+        document.querySelectorAll('a[data-feed]').forEach(a => {
+            a.onclick = (e) => {
+                e.preventDefault();
+                pickFeed(a.dataset.feed, a.dataset.feed);
+            };
+        });
+        
+        // Today link: back to live top
+        $('today').onclick = (e) => {
+            e.preventDefault();
+            pickFeed('top', 'today');
         };
         
         
         // Date picker
         $('datepicker').onchange = async (e) => {
             if (e.target.value) {
+                markFeed(null);
                 currentDate = e.target.value;
                 pos = 0;
                 history = [];
@@ -582,6 +675,7 @@
                 if (stories.length > 0) show();
             } else {
                 // Clearing date returns to live
+                markFeed('top');
                 currentFeed = 'top';
                 currentDate = null;
                 pos = 0;
@@ -619,6 +713,7 @@
             date.setDate(date.getDate() + delta);
             currentDate = date.toISOString().split('T')[0];
             $('datepicker').value = currentDate;
+            markFeed(null);
             pos = 0;
             history = [];
             loadStories().then(show);
