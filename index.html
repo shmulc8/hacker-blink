@@ -802,7 +802,8 @@
         </div>
 
     <script type="module">
-        import { FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+        // Import MediaPipe from ES module
+        import { FaceLandmarker, FilesetResolver } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs';
 
         // State
         let stories = [];
@@ -1508,6 +1509,17 @@
             div.textContent = text;
             return div.innerHTML;
         }
+
+        // Expose functions to global scope for onclick handlers
+        window.previousStory = previousStory;
+        window.nextStory = nextStory;
+        window.openArticle = openArticle;
+        window.openComments = openComments;
+        window.showLegend = showLegend;
+        window.hideLegend = hideLegend;
+        window.confirmOpenLink = confirmOpenLink;
+        window.cancelOpenLink = cancelOpenLink;
+        window.recalibrate = recalibrate;
 
         // Start the app
         init();
