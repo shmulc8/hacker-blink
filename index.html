@@ -180,6 +180,30 @@
             z-index: 1000;
         }
         
+        /* Always-on camera preview (like Blinkipedia), shown once the camera starts */
+        #cam.live {
+            left: max(12px, env(safe-area-inset-left));
+            bottom: max(12px, env(safe-area-inset-bottom));
+            width: 120px;
+            height: auto;
+            transform: scaleX(-1);
+            border: 1px solid #ccc;
+            border-radius: 4px;
+            z-index: 500;
+        }
+        
+        body.cam-on {
+            padding-bottom: calc(max(12px, env(safe-area-inset-bottom)) + 120px);
+        }
+        
+        @media (max-width: 480px) {
+            #cam.live { width: 96px; }
+        }
+        
+        @media (prefers-color-scheme: dark) {
+            #cam.live { border-color: #444; }
+        }
+        
         #debug video {
             width: 160px;
             border-radius: 4px;
@@ -222,7 +246,7 @@
         inspired by <a href="https://blinkipedia.pankajtanwar.in/" target="_blank" rel="noopener">blinkipedia</a> by pankaj tanwar
     </div>
     
-    <video id="cam" autoplay playsinline></video>
+    <video id="cam" autoplay playsinline muted></video>
     <div id="debug">
         <div id="debug-text"></div>
         <video id="cam-preview" autoplay playsinline muted></video>
@@ -463,6 +487,8 @@
                 const cam = $('cam');
                 cam.srcObject = stream;
                 await cam.play();
+                cam.classList.add('live');
+                document.body.classList.add('cam-on');
                 
                 // Share stream with debug preview
                 const preview = $('cam-preview');
