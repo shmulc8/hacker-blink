@@ -17,6 +17,12 @@
     <meta name="twitter:image" content="https://shmulc8.github.io/hacker-blink/og.png">
     
     <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+    <link rel="preconnect" href="https://hacker-news.firebaseio.com" crossorigin>
+    <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+    <link rel="preconnect" href="https://storage.googleapis.com" crossorigin>
+    <link rel="preconnect" href="https://hn.algolia.com" crossorigin>
+    <link rel="preconnect" href="https://gc.zgo.at">
+    <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs" crossorigin>
     
     <style>
         body {
@@ -46,7 +52,9 @@
         }
         
         #intro {
-            margin-top: 80px;
+            margin: 24px 0 28px;
+            padding-bottom: 24px;
+            border-bottom: 1px solid #eee;
             text-align: center;
         }
         
@@ -54,6 +62,16 @@
         
         #page { display: none; }
         #page.show { display: block; }
+        
+        #status {
+            font-size: 13px;
+            color: #999;
+            margin-top: 4px;
+        }
+        
+        @media (prefers-color-scheme: dark) {
+            #intro { border-bottom-color: #333; }
+        }
         
         .rank {
             font-size: 14px;
@@ -89,6 +107,28 @@
             font-size: 13px;
             color: #666;
             margin-bottom: 16px;
+        }
+        
+        .comment {
+            font-size: 13px;
+            line-height: 1.5;
+            color: #666;
+            margin: -6px 0 16px;
+            cursor: pointer;
+            display: -webkit-box;
+            -webkit-box-orient: vertical;
+            -webkit-line-clamp: 3;
+            line-clamp: 3;
+            overflow: hidden;
+            overflow-wrap: anywhere;
+        }
+        
+        .comment.pending { min-height: 4.5em; }
+        .comment a { color: inherit; }
+        .comment code { font-size: 12px; }
+        
+        @media (prefers-color-scheme: dark) {
+            .comment { color: #999; }
         }
         
         .meta a {
@@ -252,9 +292,10 @@
         <button id="ok">ok</button>
     </div>
     
-    <div id="page">
-        <div id="story"></div>
+    <div id="page" class="show">
+        <div id="story"><p class="meta">loading…</p></div>
         <div id="count">blinks: <span id="blinks">0</span> · blink to change (or press space)</div>
+        <div id="status" hidden>warming up the blink detector…</div>
         <details id="secrets">
             <summary>secrets</summary>
             <p>wink either eye to go back. press space to blink without blinking. tap rank to jump to #1.</p>
@@ -275,7 +316,6 @@
     </div>
     
     <script type="module">
-        import { FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
         
         /*
          * Blink detection logic adapted from Blinkipedia by Pankaj Tanwar
@@ -342,7 +382,39 @@
             if (e.button === 1 && e.target.closest('.story-title a')) track('story-click');
         });
         
+        let loadSeq = 0;
+        
+        function setStories(items) {
+            const st = [], rk = new Map();
+            items.forEach((s, i) => { if (s) { st.push(s); rk.set(s.id, i + 1); } });
+            stories = st;
+            ranks = rk;
+        }
+        
+        // Top 30 of a feed; onFirst gets the first 3 as soon as they arrive. Rank order is kept.
+        async function fetchFeed(feed, onFirst) {
+            const ids = await fetch(`https://hacker-news.firebaseio.com/v0/${feed}stories.json`).then(r => r.json());
+            const ps = ids.slice(0, 30).map(getItem);
+            if (onFirst) Promise.all(ps.slice(0, 3)).then(onFirst);
+            return Promise.all(ps);
+        }
+        
+        // Last top feed in localStorage for 5 minutes, so a repeat visit shows #1 at once
+        const CACHE_KEY = 'hb-top-v1';
+        const CACHE_TTL = 5 * 60 * 1000;
+        function readCache() {
+            try {
+                const c = JSON.parse(localStorage.getItem(CACHE_KEY));
+                if (c && Date.now() - c.t < CACHE_TTL && Array.isArray(c.items)) return c.items;
+            } catch (e) {}
+            return null;
+        }
+        function saveCache(items) {
+            try { localStorage.setItem(CACHE_KEY, JSON.stringify({ t: Date.now(), items })); } catch (e) {}
+        }
+        
         async function loadStories() {
+            const token = ++loadSeq;
             try {
                 if (currentDate) {
                     const date = new Date(currentDate + 'T00:00:00Z');
@@ -351,6 +423,7 @@
                     const url = `https://hn.algolia.com/api/v1/search?tags=story&numericFilters=created_at_i>${start},created_at_i<${end},points>50&hitsPerPage=30`;
                     const r = await fetch(url);
                     const data = await r.json();
+                    if (token !== loadSeq) return; // a newer load started
                     track('past-day');
                     
                     if (!data.hits || data.hits.length === 0) {
@@ -380,24 +453,19 @@
                         ranks.set(story.id, i + 1);
                     }
                 } else {
-                    const r = await fetch(`https://hacker-news.firebaseio.com/v0/${currentFeed}stories.json`);
-                    const ids = await r.json();
-                    const batch = ids.slice(0, 30);
-                    
-                    // Fetch the 30 items in parallel; Promise.all keeps rank order
-                    const items = await Promise.all(batch.map(id =>
-                        fetch(`https://hacker-news.firebaseio.com/v0/item/${id}.json`).then(r => r.json()).catch(() => null)
-                    ));
-                    
-                    stories = [];
-                    ranks.clear();
-                    for (let i = 0; i < items.length; i++) {
-                        const story = items[i];
-                        if (story) {
-                            stories.push(story);
-                            ranks.set(story.id, i + 1);
-                        }
-                    }
+                    // Resolve as soon as the first 3 arrive; the rest of the 30 fill in behind
+                    const feed = currentFeed;
+                    let done = false;
+                    await new Promise((resolve, reject) => {
+                        fetchFeed(feed, first => {
+                            if (!done && token === loadSeq && first.some(Boolean)) { setStories(first); resolve(); }
+                        }).then(all => {
+                            done = true;
+                            if (token === loadSeq) setStories(all);
+                            if (feed === 'top') saveCache(all);
+                            resolve();
+                        }, reject);
+                    });
                 }
             } catch (error) {
                 console.error('Error loading stories:', error);
@@ -433,7 +501,109 @@
             if (s.text) html += `<div class="text">${s.text}</div>`;
             
             $('story').innerHTML = html;
+            
+            // Top comment: story renders first, comment fills in (cached + prefetched)
+            if (expectsComment(s)) {
+                const el = document.createElement('div');
+                el.className = 'comment';
+                el.setAttribute('role', 'link');
+                el.tabIndex = 0;
+                el.onclick = e => {
+                    if (!e.target.closest('a')) window.open(`https://news.ycombinator.com/item?id=${s.id}`, '_blank', 'noopener');
+                };
+                $('story').querySelector('.meta').after(el);
+                if (commentDone.has(s.id)) {
+                    renderComment(el, commentDone.get(s.id));
+                } else {
+                    el.classList.add('pending');
+                    getComment(s).then(c => { if (el.isConnected) renderComment(el, c); });
+                }
+            }
+            for (let i = pos + 1; i <= pos + 2 && i < stories.length; i++) {
+                if (expectsComment(stories[i])) getComment(stories[i]);
+            }
         }
+        
+        // --- Top comment ---
+        
+        const commentCache = new Map(); // story id -> Promise<{by, text} | null>
+        const commentDone = new Map();  // story id -> resolved value
+        
+        function expectsComment(s) {
+            return s.kids ? s.kids.length > 0 : (s.descendants || 0) > 0;
+        }
+        
+        const getItem = id => fetch(`https://hacker-news.firebaseio.com/v0/item/${id}.json`).then(r => r.json()).catch(() => null);
+        
+        function getComment(s) {
+            if (commentCache.has(s.id)) return commentCache.get(s.id);
+            const p = (async () => {
+                let kids = s.kids;
+                if (!kids) {
+                    // Algolia past-day hits have no kids: get them from Firebase (HN rank order)
+                    const item = await getItem(s.id);
+                    kids = item && item.kids;
+                }
+                for (const k of (kids || []).slice(0, 3)) {
+                    const c = await getItem(k);
+                    if (c && !c.deleted && !c.dead && c.text) return { by: c.by || 'unknown', text: c.text };
+                }
+                return null;
+            })().catch(() => null).then(c => { commentDone.set(s.id, c); return c; });
+            commentCache.set(s.id, p);
+            return p;
+        }
+        
+        function renderComment(el, c) {
+            if (!c) { el.remove(); return; }
+            el.classList.remove('pending');
+            el.textContent = '';
+            el.append('\u201c', sanitizeComment(c.text), '\u201d \u2014 ' + c.by);
+        }
+        
+        // HN comment HTML -> safe fragment: text, <p>/<br> as breaks, <i>, <code>, http(s) <a>. Nothing else.
+        const DROP = new Set(['SCRIPT', 'STYLE', 'TEMPLATE', 'NOSCRIPT', 'IFRAME', 'OBJECT', 'EMBED', 'SVG', 'MATH', 'TITLE', 'HEAD']);
+        function sanitizeComment(html) {
+            const doc = new DOMParser().parseFromString(String(html), 'text/html'); // inert: nothing runs or loads
+            const out = document.createDocumentFragment();
+            const walk = (from, to) => {
+                for (const n of from.childNodes) {
+                    if (n.nodeType === Node.TEXT_NODE) {
+                        to.append(n.textContent);
+                    } else if (n.nodeType === Node.ELEMENT_NODE && !DROP.has(n.tagName)) {
+                        const tag = n.tagName;
+                        if (tag === 'BR') {
+                            to.append(document.createElement('br'));
+                        } else if (tag === 'P') {
+                            if (to.childNodes.length) to.append(document.createElement('br'));
+                            walk(n, to);
+                        } else if (tag === 'I' || tag === 'CODE') {
+                            const e = document.createElement(tag.toLowerCase());
+                            walk(n, e);
+                            to.append(e);
+                        } else if (tag === 'A') {
+                            let url = null;
+                            try { url = new URL(n.getAttribute('href') || '', 'https://news.ycombinator.com/'); } catch (e) {}
+                            if (url && (url.protocol === 'http:' || url.protocol === 'https:')) {
+                                const a = document.createElement('a');
+                                a.href = url.href;
+                                a.target = '_blank';
+                                a.rel = 'noopener';
+                                walk(n, a);
+                                to.append(a);
+                            } else {
+                                walk(n, to);
+                            }
+                        } else {
+                            walk(n, to); // unknown element: keep its text only
+                        }
+                    }
+                }
+            };
+            walk(doc.body, out);
+            return out;
+        }
+        window.__sanitizeComment = sanitizeComment; // used by tests
         
         function change() {
             if (pos < stories.length - 1) {
@@ -471,18 +641,27 @@
         
         // --- Camera (Blinkipedia's exact logic) ---
         
+        // Starts on page load (no camera needed), so "ok" only has to open the camera.
+        // Dynamic import keeps the rest of the page working while MediaPipe downloads.
         const landmarkerReady = (async () => {
+            const { FaceLandmarker, FilesetResolver } = await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs");
             const files = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
-            return FaceLandmarker.createFromOptions(files, {
+            const options = delegate => ({
                 baseOptions: {
                     modelAssetPath: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
-                    delegate: "GPU"
+                    delegate
                 },
                 runningMode: "VIDEO",
                 outputFaceBlendshapes: true,
                 numFaces: 1
             });
+            try {
+                return await FaceLandmarker.createFromOptions(files, options("GPU"));
+            } catch (e) {
+                return FaceLandmarker.createFromOptions(files, options("CPU"));
+            }
         })();
+        landmarkerReady.catch(() => {});
         
         function watch() {
             const cam = $('cam');
@@ -557,26 +736,46 @@
                 
                 landmarker = await landmarkerReady;
                 requestAnimationFrame(watch);
+                $('status').hidden = true;
+                performance.mark('hb-detect-ready');
             } catch (e) {
-                // Camera failed, keyboard still works
+                // Camera or detector failed, keyboard and swipe still work
+                $('status').textContent = 'no camera — press space or swipe.';
             }
         }
         
         // --- UI ---
         
-        $('ok').onclick = async () => {
-            $('intro').classList.add('hidden');
-            $('page').classList.add('show');
-            try {
-                await loadStories();
+        // Stories load on page load (cache first), so #1 is already on screen behind the intro
+        const firstLoad = (async () => {
+            const cached = readCache();
+            if (cached) {
+                setStories(cached);
                 if (stories.length > 0) {
                     show();
-                } else {
-                    $('story').innerHTML = '<p>Failed to load stories. Please refresh and try again.</p>';
+                    // Refresh quietly; swap in only if nobody has moved yet
+                    const snapshot = stories;
+                    fetchFeed('top').then(fresh => {
+                        saveCache(fresh);
+                        if (stories === snapshot && pos === 0 && history.length === 0 && currentFeed === 'top' && !currentDate) {
+                            const oldFirst = stories[0] && stories[0].id;
+                            setStories(fresh);
+                            if (stories.length > 0 && stories[0].id !== oldFirst) show();
+                        }
+                    }).catch(() => {});
+                    return;
                 }
-            } catch (e) {
-                $('story').innerHTML = '<p>Failed to load stories. Please refresh and try again.</p>';
             }
+            await loadStories();
+            if (stories.length > 0) show();
+            else $('story').innerHTML = '<p>Failed to load stories. Please refresh and try again.</p>';
+        })().catch(() => {
+            $('story').innerHTML = '<p>Failed to load stories. Please refresh and try again.</p>';
+        });
+        
+        $('ok').onclick = () => {
+            $('intro').classList.add('hidden');
+            $('status').hidden = false;
             startCamera();
         };
         
